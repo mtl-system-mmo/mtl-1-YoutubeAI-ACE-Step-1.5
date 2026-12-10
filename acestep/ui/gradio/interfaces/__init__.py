@@ -39,6 +39,16 @@ from acestep.ui.gradio.interfaces.result import create_results_section
 from acestep.ui.gradio.interfaces.training import create_training_section
 from acestep.ui.gradio.events import setup_event_handlers, setup_training_event_handlers
 from acestep.ui.gradio.help_content import create_help_button, HELP_MODAL_CSS
+from acestep.ui.gradio.interfaces.studio_layout import (
+    LAYOUT_STUDIO,
+    build_studio_layout,
+    resolve_ui_layout,
+)
+from acestep.ui.gradio.interfaces.studio_theme import (
+    STUDIO_CSS,
+    STUDIO_HEAD,
+    build_studio_theme,
+)
 
 
 def create_gradio_interface(dit_handler, llm_handler, dataset_handler, init_params=None, language='en') -> gr.Blocks:
@@ -61,11 +71,15 @@ def create_gradio_interface(dit_handler, llm_handler, dataset_handler, init_para
     
     # Check if running in service mode (hide training tab)
     service_mode = init_params is not None and init_params.get('service_mode', False)
-    
+    service_pre_initialized = bool(init_params and init_params.get('pre_initialized', False))
+
+    # Studio (default) = two-panel Create page; ACESTEP_UI_LAYOUT=classic restores the old UI.
+    use_studio = resolve_ui_layout() == LAYOUT_STUDIO
+
     with gr.Blocks(
         title=t("app.title"),
-        theme=gr.themes.Soft(),
-        head=get_audio_player_preferences_head() + ("" if service_mode else get_user_preferences_head()) + """
+        theme=build_studio_theme() if use_studio else gr.themes.Soft(),
+        head=(STUDIO_HEAD if use_studio else "") + get_audio_player_preferences_head() + ("" if service_mode else get_user_preferences_head()) + """
         <script>
         /* Flip tooltips upward when they would overflow the viewport bottom.
            Handles both .has-info-container and .checkbox-container elements. */
@@ -310,9 +324,34 @@ def create_gradio_interface(dit_handler, llm_handler, dataset_handler, init_para
             width: 13px !important;
             height: 13px !important;
         }
-        """ + HELP_MODAL_CSS,
+        """ + HELP_MODAL_CSS + (STUDIO_CSS if use_studio else ""),
     ) as demo:
-        
+
+        if use_studio:
+            dataset_section = create_dataset_section(dataset_handler)
+            sections = build_studio_layout(
+                builders={
+                    "settings": lambda: create_advanced_settings_section(
+                        dit_handler, llm_handler, init_params=init_params, language=language
+                    ),
+                    "generation": lambda: create_generation_tab_section(
+                        dit_handler, llm_handler, init_params=init_params, language=language
+                    ),
+                    "results": lambda: create_results_section(dit_handler),
+                    "training": lambda: create_training_section(
+                        dit_handler, llm_handler, init_params=init_params
+                    ),
+                },
+                service_pre_initialized=service_pre_initialized,
+                service_mode=service_mode,
+            )
+            _wire_all(
+                demo, dit_handler, llm_handler, dataset_handler, dataset_section,
+                sections["settings"], sections["generation"], sections["results"],
+                sections["training"], service_mode,
+            )
+            return demo
+
         gr.HTML(f"""
         <div class="main-header">
             <h1>{t("app.title")}</h1>
@@ -353,27 +392,32 @@ def create_gradio_interface(dit_handler, llm_handler, dataset_handler, init_para
                     dit_handler, llm_handler, init_params=init_params
                 )
         
-        # ═══════════════════════════════════════════
-        # Merge all generation-related component dicts for event wiring
-        # ═══════════════════════════════════════════
-        # The event handlers expect a single "generation_section" dict with all
-        # components from settings (service config + advanced) and generation tab.
-        generation_section = {}
-        generation_section.update(settings_section)
-        generation_section.update(gen_section)
-        
-        # Connect event handlers
-        setup_event_handlers(
-            demo, dit_handler, llm_handler, dataset_handler,
-            dataset_section, generation_section, results_section
+        _wire_all(
+            demo, dit_handler, llm_handler, dataset_handler, dataset_section,
+            settings_section, gen_section, results_section, training_section, service_mode,
         )
-        
-        # Connect training event handlers
-        setup_training_event_handlers(demo, dit_handler, llm_handler, training_section)
-
-        # Restore user preferences from browser localStorage on page load.
-        # In service mode, skip restore so localStorage cannot override
-        # server-configured init_params or locked controls.
-        wire_preference_restore(demo, generation_section, service_mode=service_mode)
 
     return demo
+
+
+def _wire_all(
+    demo, dit_handler, llm_handler, dataset_handler, dataset_section,
+    settings_section, gen_section, results_section, training_section, service_mode,
+):
+    """Connect all event handlers and preference restore for either layout."""
+    # The event handlers expect a single "generation_section" dict with all
+    # components from settings (service config + advanced) and generation tab.
+    generation_section = {}
+    generation_section.update(settings_section)
+    generation_section.update(gen_section)
+
+    setup_event_handlers(
+        demo, dit_handler, llm_handler, dataset_handler,
+        dataset_section, generation_section, results_section
+    )
+    setup_training_event_handlers(demo, dit_handler, llm_handler, training_section)
+
+    # Restore user preferences from browser localStorage on page load.
+    # In service mode, skip restore so localStorage cannot override
+    # server-configured init_params or locked controls.
+    wire_preference_restore(demo, generation_section, service_mode=service_mode)
